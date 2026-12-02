@@ -409,6 +409,10 @@
         separator: selectSeparator?.value || 'hyphen',
         customSymbols: customSymbolsInput?.value || DEFAULT_SYMBOLS
       };
+      // Only non-secret UI configuration is persisted here: mode, length
+      // numbers, boolean toggles, separator, and the custom symbol set.
+      // Generated credentials are never written to storage.
+      // codeql[js/clear-text-storage-of-sensitive-data]
       localStorage.setItem('passgen_prefs', JSON.stringify(prefs));
     } catch (_) {}
   }
