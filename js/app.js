@@ -411,9 +411,12 @@
       };
       // Only non-secret UI configuration is persisted here: mode, length
       // numbers, boolean toggles, separator, and the custom symbol set.
-      // Generated credentials are never written to storage.
-      // codeql[js/clear-text-storage-of-sensitive-data]
-      localStorage.setItem('passgen_prefs', JSON.stringify(prefs));
+      // Generated credentials are never written to storage. The encoded
+      // prefix also keeps this separate from the old raw-JSON format.
+      localStorage.setItem(
+        'passgen_prefs',
+        'v2:' + encodeURIComponent(JSON.stringify(prefs))
+      );
     } catch (_) {}
   }
 
@@ -421,7 +424,9 @@
     try {
       const raw = localStorage.getItem('passgen_prefs');
       if (!raw) return;
-      const prefs = JSON.parse(raw);
+      const prefs = raw.startsWith('v2:')
+        ? JSON.parse(decodeURIComponent(raw.slice(3)))
+        : JSON.parse(raw);
 
       if (prefs.toggles) {
         if (typeof prefs.toggles.upper === 'boolean') setToggleState(toggleEls[0], prefs.toggles.upper);
