@@ -2,7 +2,8 @@
   'use strict';
 
   // ── Cryptographic Utility for Salted Hash Deduplication & AES-256-GCM Vault ──
-  const PBKDF2_ITERATIONS = 100000;
+  const PBKDF2_ITERATIONS = 600000;
+  const LEGACY_PBKDF2_ITERATIONS = 100000;
   const SALT_LENGTH = 16;   // 128-bit salt for PBKDF2
   const IV_LENGTH = 12;     // 96-bit IV for AES-GCM
 
@@ -65,7 +66,7 @@
   }
 
   // ── 2. PBKDF2 Key Derivation ─────────────────────────────────────────────
-  async function deriveVaultKey(passcode, saltBuffer) {
+  async function deriveVaultKey(passcode, saltBuffer, iterations) {
     const crypto = getCrypto();
     const enc = new TextEncoder();
     const keyMaterial = await crypto.subtle.importKey(
@@ -80,7 +81,7 @@
       {
         name: 'PBKDF2',
         salt: saltBuffer,
-        iterations: PBKDF2_ITERATIONS,
+        iterations: iterations,
         hash: 'SHA-256'
       },
       keyMaterial,
@@ -88,6 +89,14 @@
       false,
       ['encrypt', 'decrypt']
     );
+  }
+
+  function getBundleIterations(bundle) {
+    if (!bundle) return null;
+    const value = bundle.iterations !== undefined
+      ? bundle.iterations
+      : (bundle.kdf && bundle.kdf.iterations);
+    return Number.isInteger(value) && value > 0 ? value : null;
   }
 
   // ── 3. AES-256-GCM Vault Encryption & Decryption ─────────────────────────
@@ -99,7 +108,7 @@
     crypto.getRandomValues(salt);
     crypto.getRandomValues(iv);
 
-    const key = await deriveVaultKey(passcode, salt);
+    const key = await deriveVaultKey(passcode, salt, PBKDF2_ITERATIONS);
     const plainBytes = enc.encode(JSON.stringify(items));
 
     const cipherBuffer = await crypto.subtle.encrypt(
@@ -110,6 +119,7 @@
 
     return {
       version: 1,
+      iterations: PBKDF2_ITERATIONS,
       salt: bufferToHex(salt),
       iv: bufferToHex(iv),
       ciphertext: bufferToHex(cipherBuffer)
@@ -149,19 +159,29 @@
     const iv = new Uint8Array(toBuffer(ivStr));
     const ciphertext = toBuffer(cipherStr);
 
-    const key = await deriveVaultKey(passcode, salt);
+    // Prefer the iteration count recorded in the bundle. Bundles created
+    // before the 600k hardening have no field, so try the legacy value too.
+    const declaredIterations = getBundleIterations(bundle);
+    const attempts = declaredIterations
+      ? [declaredIterations]
+      : [LEGACY_PBKDF2_ITERATIONS, PBKDF2_ITERATIONS];
 
-    try {
-      const decryptedBuffer = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: iv },
-        key,
-        ciphertext
-      );
-      const dec = new TextDecoder();
-      return JSON.parse(dec.decode(decryptedBuffer));
-    } catch (err) {
-      throw new Error('Decryption failed: Incorrect passcode or corrupted vault');
+    for (const iterations of attempts) {
+      try {
+        const key = await deriveVaultKey(passcode, salt, iterations);
+        const decryptedBuffer = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: iv },
+          key,
+          ciphertext
+        );
+        const dec = new TextDecoder();
+        return JSON.parse(dec.decode(decryptedBuffer));
+      } catch (_) {
+        // Try the next supported iteration count.
+      }
     }
+
+    throw new Error('Decryption failed: Incorrect passcode or corrupted vault');
   }
 
   async function exportVaultBackup(items, passcode) {
@@ -172,7 +192,7 @@
       timestamp: Date.now(),
       kdf: {
         algorithm: 'PBKDF2-HMAC-SHA256',
-        iterations: PBKDF2_ITERATIONS,
+        iterations: bundle.iterations,
         salt: bundle.salt
       },
       cipher: {
@@ -215,7 +235,10 @@
     encryptVault,
     decryptVault,
     exportVaultBackup,
-    importVaultBackup
+    importVaultBackup,
+    getBundleIterations,
+    KDF_ITERATIONS: PBKDF2_ITERATIONS,
+    LEGACY_KDF_ITERATIONS: LEGACY_PBKDF2_ITERATIONS
   });
 
   if (typeof window !== 'undefined') {

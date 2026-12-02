@@ -42,6 +42,9 @@
   }
 
   function triggerHaptic() {
+    // Avoid a console warning (and pointless vibration) before the first
+    // user interaction. The initial Generate call happens on page load.
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
     if ('vibrate' in navigator) {
       try { navigator.vibrate(30); } catch (_) {}
     }
@@ -80,7 +83,9 @@
   }
 
   function buildCharset(activeSets) {
-    return activeSets.join('');
+    // Deduplicate across sets so custom symbols that overlap letters do not
+    // skew the pool size or the entropy estimate.
+    return Array.from(new Set(activeSets.join(''))).join('');
   }
 
   function generateStandardPassword(len, activeSets) {
@@ -136,19 +141,30 @@
     }
   }
 
+  function plural(value, unit) {
+    return `${value} ${unit}${value === 1 ? '' : 's'}`;
+  }
+
   function estimateCrackTime(bits) {
     if (bits <= 0) return 'Instant';
+    if (bits >= 128) return 'Effectively uncrackable';
+
     const combinations = Math.pow(2, bits);
     const seconds = combinations / 1e11;
+    const YEAR = 31536000;
 
     if (seconds < 1) return 'Instant';
-    if (seconds < 60) return `${Math.round(seconds)} seconds`;
-    if (seconds < 3600) return `${Math.round(seconds / 60)} minutes`;
-    if (seconds < 86400) return `${Math.round(seconds / 3600)} hours`;
-    if (seconds < 31536000) return `${Math.round(seconds / 86400)} days`;
-    if (seconds < 31536000 * 100) return `${Math.round(seconds / 31536000)} years`;
-    if (seconds < 31536000 * 1e6) return `${(seconds / (31536000 * 1e3)).toFixed(1)}k years`;
-    return `${(seconds / (31536000 * 1e6)).toFixed(1)}M years`;
+    if (seconds < 60) return plural(Math.round(seconds), 'second');
+    if (seconds < 3600) return plural(Math.round(seconds / 60), 'minute');
+    if (seconds < 86400) return plural(Math.round(seconds / 3600), 'hour');
+    if (seconds < YEAR) return plural(Math.round(seconds / 86400), 'day');
+
+    const years = seconds / YEAR;
+    if (years < 1000) return plural(Math.round(years), 'year');
+    if (years < 1e6) return `${(years / 1e3).toFixed(1)}k years`;
+    if (years < 1e9) return `${(years / 1e6).toFixed(1)}M years`;
+    if (years < 1e12) return `${(years / 1e9).toFixed(1)}B years`;
+    return 'Effectively uncrackable';
   }
 
   function getStrengthGuidance(mode, bits, options = {}) {
@@ -161,16 +177,23 @@
 
     if (mode === 'passphrase') {
       const wc = options.wordCount || 4;
-      if (wc < 4) return { status: 'warn', icon: '💡', text: 'Tip: 4 or more words provide high resistance to dictionary attacks.' };
-      if (wc >= 6) return { status: 'good', icon: '🔒', text: 'Massive entropy passphrase! Highly memorable and virtually uncrackable.' };
-      return { status: 'good', icon: '🛡️', text: 'Strong passphrase. Easy to type, hard to crack.' };
+      if (wc < 4) {
+        return { status: 'alert', icon: '⚠️', text: 'Use at least 4 random words for a usable passphrase.' };
+      }
+      if (bits >= 75) {
+        return { status: 'good', icon: '🔒', text: 'Excellent passphrase with high resistance to offline dictionary attacks.' };
+      }
+      if (bits >= 60) {
+        return { status: 'good', icon: '🛡️', text: 'Strong passphrase. Easy to type, hard to crack.' };
+      }
+      return { status: 'warn', icon: '💡', text: 'OK for low-risk accounts. Use 5–6+ words for email, banking, and password-manager access.' };
     }
 
     // Password mode
     const len = options.len || 16;
     if (len < 8) return { status: 'alert', icon: '⚠️', text: 'Extremely short! Use 12–16+ characters for secure accounts.' };
-    if (!options.hasSymbols) return { status: 'warn', icon: '💡', text: 'Tip: Enabling symbols substantially increases brute-force complexity.' };
     if (bits < 40) return { status: 'alert', icon: '⚠️', text: 'Weak password. Increase length and enable more character sets.' };
+    if (!options.hasSymbols && bits < 80) return { status: 'warn', icon: '💡', text: 'Tip: Enabling symbols substantially increases brute-force complexity.' };
     if (bits < 60) return { status: 'warn', icon: '💡', text: 'Fair password. Suitable for basic accounts, but 16+ chars recommended.' };
     if (bits >= 80) return { status: 'good', icon: '🔒', text: 'Excellent! Highly resistant to offline GPU cluster attacks.' };
     return { status: 'good', icon: '🛡️', text: 'Strong password with solid entropy.' };
@@ -194,11 +217,11 @@
 
   const slider            = document.getElementById('lengthSlider');
   const lengthBox         = document.getElementById('lengthBox');
-  const passBox           = document.getElementById('passBox');
   const passText          = document.getElementById('passwordText');
   const copyBtn           = document.getElementById('copyBtn');
   const copyIcon          = document.getElementById('copyIcon');
   const qrBtn             = document.getElementById('qrBtn');
+  const regenBtn          = document.getElementById('regenBtn');
   const genBtn            = document.getElementById('generateBtn');
   const bulkBtn           = document.getElementById('bulkBtn');
   const strengthEl        = document.getElementById('strengthText');
@@ -253,6 +276,7 @@
   const unlockPasscode      = document.getElementById('unlockPasscode');
   const btnUnlockVault      = document.getElementById('btnUnlockVault');
   const btnLockVault        = document.getElementById('btnLockVault');
+  const btnChangePasscode   = document.getElementById('btnChangePasscode');
   const vaultItemTitle      = document.getElementById('vaultItemTitle');
   const btnSaveCurrentToVault = document.getElementById('btnSaveCurrentToVault');
   const vaultItemCount      = document.getElementById('vaultItemCount');
@@ -263,6 +287,15 @@
   const btnImportVault      = document.getElementById('btnImportVault');
   const vaultFileInput      = document.getElementById('vaultFileInput');
 
+  // Backup Passcode Modal
+  const passcodeModal       = document.getElementById('passcodeModal');
+  const passcodeModalTitle  = document.getElementById('passcodeModalTitle');
+  const passcodeModalDesc   = document.getElementById('passcodeModalDesc');
+  const passcodeModalInput  = document.getElementById('passcodeModalInput');
+  const passcodeModalOk     = document.getElementById('passcodeModalOk');
+  const passcodeModalCancel = document.getElementById('passcodeModalCancel');
+  const closePasscodeBtn    = document.getElementById('closePasscodeModal');
+
   // Automated PWA Background Update Notification Elements
   const updateBanner        = document.getElementById('updateBanner');
   const dismissUpdateBtn    = document.getElementById('dismissUpdateBtn');
@@ -272,7 +305,7 @@
   let currentMode = 'password'; // 'password', 'passphrase', or 'pin'
   const modeLengths = {
     password: 16,
-    passphrase: 4,
+    passphrase: 6,
     pin: 6
   };
   const modeOutputs = {
@@ -290,19 +323,20 @@
   let devicePepper = (window.VaultCrypto && typeof window.VaultCrypto.getOrCreateDevicePepper === 'function')
     ? window.VaultCrypto.getOrCreateDevicePepper()
     : 'device_pepper_fallback_0123456789';
-  let pastHashes = new Set();
+  // Collision detection is session-only. Generated-password verifiers must
+  // never be written to unencrypted persistent storage.
+  const pastHashes = new Set();
   try {
-    const rawHashes = localStorage.getItem('passgen_hashes');
-    if (rawHashes) {
-      const arr = JSON.parse(rawHashes);
-      if (Array.isArray(arr)) pastHashes = new Set(arr);
-    }
+    localStorage.removeItem('passgen_hashes');
   } catch (_) {}
 
   let vaultUnlockedItems = null; // Array of items when unlocked, null when locked
   let vaultPasscode = null;      // Kept in volatile memory only while unlocked
   let vaultAutoLockTimer = null;
   let cleanupVaultFocus = null;
+  let cleanupPasscodeFocus = null;
+  let passcodeModalResolve = null;
+  let passcodeModalReturnFocus = null;
 
   // ── Mode Switcher ───────────────────────────────────────────
   function setMode(mode, skipSave = false) {
@@ -328,8 +362,8 @@
       slider.value = val; lengthBox.value = val;
     } else if (mode === 'passphrase') {
       sliderLabel.textContent = 'Word Count';
-      slider.min = 3; slider.max = 10;
-      const val = Math.min(10, Math.max(3, modeLengths.passphrase || 4));
+      slider.min = 4; slider.max = 10;
+      const val = Math.min(10, Math.max(4, modeLengths.passphrase || 6));
       slider.value = val; lengthBox.value = val;
     } else {
       sliderLabel.textContent = 'PIN Digits';
@@ -351,6 +385,12 @@
   }
 
   // ── Settings Persistence ────────────────────────────────────
+  function setToggleState(el, active) {
+    if (!el) return;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-checked', active.toString());
+  }
+
   function saveSettings() {
     try {
       const prefs = {
@@ -380,13 +420,13 @@
       const prefs = JSON.parse(raw);
 
       if (prefs.toggles) {
-        if (typeof prefs.toggles.upper === 'boolean') toggleEls[0]?.classList.toggle('active', prefs.toggles.upper);
-        if (typeof prefs.toggles.lower === 'boolean') toggleEls[1]?.classList.toggle('active', prefs.toggles.lower);
-        if (typeof prefs.toggles.nums === 'boolean') toggleEls[2]?.classList.toggle('active', prefs.toggles.nums);
-        if (typeof prefs.toggles.sym === 'boolean') toggleEls[3]?.classList.toggle('active', prefs.toggles.sym);
-        if (typeof prefs.toggles.ambiguous === 'boolean') togAmbiguous?.classList.toggle('active', prefs.toggles.ambiguous);
-        if (typeof prefs.toggles.capitalize === 'boolean') togCapitalize?.classList.toggle('active', prefs.toggles.capitalize);
-        if (typeof prefs.toggles.passnum === 'boolean') togIncludeNum?.classList.toggle('active', prefs.toggles.passnum);
+        if (typeof prefs.toggles.upper === 'boolean') setToggleState(toggleEls[0], prefs.toggles.upper);
+        if (typeof prefs.toggles.lower === 'boolean') setToggleState(toggleEls[1], prefs.toggles.lower);
+        if (typeof prefs.toggles.nums === 'boolean') setToggleState(toggleEls[2], prefs.toggles.nums);
+        if (typeof prefs.toggles.sym === 'boolean') setToggleState(toggleEls[3], prefs.toggles.sym);
+        if (typeof prefs.toggles.ambiguous === 'boolean') setToggleState(togAmbiguous, prefs.toggles.ambiguous);
+        if (typeof prefs.toggles.capitalize === 'boolean') setToggleState(togCapitalize, prefs.toggles.capitalize);
+        if (typeof prefs.toggles.passnum === 'boolean') setToggleState(togIncludeNum, prefs.toggles.passnum);
       }
 
       if (prefs.separator && ALLOWED_SEPARATORS.includes(prefs.separator)) {
@@ -399,7 +439,7 @@
 
       if (prefs.lengths && typeof prefs.lengths === 'object') {
         if (Number.isInteger(prefs.lengths.password)) modeLengths.password = Math.min(128, Math.max(4, prefs.lengths.password));
-        if (Number.isInteger(prefs.lengths.passphrase)) modeLengths.passphrase = Math.min(10, Math.max(3, prefs.lengths.passphrase));
+        if (Number.isInteger(prefs.lengths.passphrase)) modeLengths.passphrase = Math.min(10, Math.max(4, prefs.lengths.passphrase));
         if (Number.isInteger(prefs.lengths.pin)) modeLengths.pin = Math.min(16, Math.max(4, prefs.lengths.pin));
       } else if (prefs.length) {
         modeLengths.password = Math.min(128, Math.max(4, prefs.length));
@@ -412,110 +452,126 @@
   }
 
   // ── Generator Dispatch ──────────────────────────────────────
+  function clampModeLength(mode, rawValue) {
+    const raw = parseInt(rawValue, 10);
+    if (mode === 'password') return isNaN(raw) ? 16 : Math.min(128, Math.max(4, raw));
+    if (mode === 'passphrase') return isNaN(raw) ? 6 : Math.min(10, Math.max(4, raw));
+    return isNaN(raw) ? 6 : Math.min(16, Math.max(4, raw));
+  }
+
+  function buildCandidate(mode) {
+    if (mode === 'password') {
+      const len = clampModeLength('password', lengthBox.value);
+      modeLengths.password = len;
+      const excludeAmbiguous = togAmbiguous.classList.contains('active');
+      const customSym = customSymbolsInput.value || DEFAULT_SYMBOLS;
+      const activeSets = getActiveCharsets(toggleEls, excludeAmbiguous, customSym);
+
+      if (activeSets.length === 0) return null;
+
+      const password = generateStandardPassword(len, activeSets);
+      const bits = calcEntropyBits('password', { len, activeSets });
+      const guidance = getStrengthGuidance('password', bits, {
+        len,
+        hasSymbols: toggleEls[3]?.classList.contains('active')
+      });
+      return { password, bits, guidance };
+    }
+
+    if (mode === 'passphrase') {
+      const wordCount = clampModeLength('passphrase', lengthBox.value);
+      modeLengths.passphrase = wordCount;
+      const rawSep = selectSeparator.value;
+      const safeSep = ALLOWED_SEPARATORS.includes(rawSep) ? rawSep : 'hyphen';
+      const separator = SEP_MAP[safeSep];
+      const capitalize = togCapitalize.classList.contains('active');
+      const includeNumber = togIncludeNum.classList.contains('active');
+
+      const password = generatePassphrase(wordCount, separator, capitalize, includeNumber);
+      const bits = calcEntropyBits('passphrase', { wordCount, includeNumber });
+      const guidance = getStrengthGuidance('passphrase', bits, { wordCount });
+      return { password, bits, guidance };
+    }
+
+    const len = clampModeLength('pin', lengthBox.value);
+    modeLengths.pin = len;
+    const password = generatePIN(len);
+    const bits = calcEntropyBits('pin', { len });
+    const guidance = getStrengthGuidance('pin', bits, { len });
+    return { password, bits, guidance };
+  }
+
+  function isCandidateLeaked(password) {
+    if (!password || !window.LeakedPasswordChecker ||
+        typeof window.LeakedPasswordChecker.checkLeakedPassword !== 'function') {
+      return false;
+    }
+    const result = window.LeakedPasswordChecker.checkLeakedPassword(password);
+    return !!(result && result.isLeaked);
+  }
+
+  function rememberCandidateHash(password) {
+    if (!window.VaultCrypto || typeof window.VaultCrypto.hashPassword !== 'function') {
+      return Promise.resolve(true);
+    }
+    return window.VaultCrypto.hashPassword(devicePepper, password).then((hash) => {
+      if (pastHashes.has(hash)) return false;
+      pastHashes.add(hash);
+      if (pastHashes.size > 2000) {
+        const oldest = pastHashes.values().next().value;
+        pastHashes.delete(oldest);
+      }
+      return true;
+    }).catch(() => true);
+  }
+
   async function generate() {
     triggerHaptic();
-    let password = '';
-    let bits = 0;
-    let guidanceInfo = {};
-    let candidateHash = '';
+    const mode = currentMode;
+    let accepted = null;
 
-    // Rejection sampling against breached passwords & past hashes (up to 20 attempts)
+    // Rejection sampling against breached passwords and recent duplicates.
     for (let attempt = 0; attempt < 20; attempt++) {
-      if (currentMode === 'password') {
-        const rawLen = parseInt(lengthBox.value, 10);
-        const len = (isNaN(rawLen) ? 16 : Math.min(128, Math.max(4, rawLen)));
-        modeLengths.password = len;
-        const excludeAmbiguous = togAmbiguous.classList.contains('active');
-        const customSym = customSymbolsInput.value || DEFAULT_SYMBOLS;
-        const activeSets = getActiveCharsets(toggleEls, excludeAmbiguous, customSym);
-
-        if (activeSets.length === 0) {
-          showToast('Enable at least one character set', 'error');
-          passText.textContent = '';
-          return;
-        }
-        password = generateStandardPassword(len, activeSets);
-        bits = calcEntropyBits('password', { len, activeSets });
-        guidanceInfo = getStrengthGuidance('password', bits, {
-          len,
-          hasSymbols: toggleEls[3]?.classList.contains('active')
-        });
-      } else if (currentMode === 'passphrase') {
-        const rawCount = parseInt(lengthBox.value, 10);
-        const wordCount = (isNaN(rawCount) ? 4 : Math.min(10, Math.max(3, rawCount)));
-        modeLengths.passphrase = wordCount;
-        const rawSep = selectSeparator.value;
-        const safeSep = ALLOWED_SEPARATORS.includes(rawSep) ? rawSep : 'hyphen';
-        const separator = SEP_MAP[safeSep];
-        const capitalize = togCapitalize.classList.contains('active');
-        const includeNumber = togIncludeNum.classList.contains('active');
-
-        password = generatePassphrase(wordCount, separator, capitalize, includeNumber);
-        bits = calcEntropyBits('passphrase', { wordCount, includeNumber });
-        guidanceInfo = getStrengthGuidance('passphrase', bits, { wordCount });
-      } else {
-        // PIN Mode
-        const rawLen = parseInt(lengthBox.value, 10);
-        const len = (isNaN(rawLen) ? 6 : Math.min(16, Math.max(4, rawLen)));
-        modeLengths.pin = len;
-
-        password = generatePIN(len);
-        bits = calcEntropyBits('pin', { len });
-        guidanceInfo = getStrengthGuidance('pin', bits, { len });
+      const candidate = buildCandidate(mode);
+      if (!candidate) {
+        passText.textContent = '';
+        showToast('Enable at least one character set', 'error');
+        return;
       }
 
-      // Breach Guard: Exclude candidate if present in leaked/compromised database or matches trivial walks/repeats
-      if (window.LeakedPasswordChecker && typeof window.LeakedPasswordChecker.checkLeakedPassword === 'function') {
-        const leakCheck = window.LeakedPasswordChecker.checkLeakedPassword(password);
-        if (leakCheck && leakCheck.isLeaked) {
-          // Candidate matched a known breach signature — reject and re-roll candidate
-          continue;
-        }
+      if (isCandidateLeaked(candidate.password)) continue;
+
+      // Skip session hashing for low-entropy PINs; it adds no useful
+      // collision protection in a 10^N keyspace.
+      if (mode === 'pin') {
+        accepted = candidate;
+        break;
       }
 
-      // Check SHA-256 collision with past hashes (Password & Passphrase modes only; avoid storing low-entropy PIN hashes)
-      if (currentMode !== 'pin' && window.VaultCrypto && typeof window.VaultCrypto.hashPassword === 'function') {
-        try {
-          candidateHash = await window.VaultCrypto.hashPassword(devicePepper, password);
-          if (!pastHashes.has(candidateHash)) {
-            pastHashes.add(candidateHash);
-            try {
-              const arr = Array.from(pastHashes).slice(-2000);
-              localStorage.setItem('passgen_hashes', JSON.stringify(arr));
-            } catch (_) {}
-            break;
-          }
-          // Collision detected: continue loop to re-roll
-        } catch (_) {
-          break;
-        }
-      } else {
+      const isNew = await rememberCandidateHash(candidate.password);
+      if (isNew) {
+        accepted = candidate;
         break;
       }
     }
 
-    // Check offline leaked / compromised password database
-    if (window.LeakedPasswordChecker && password) {
-      const leakCheck = window.LeakedPasswordChecker.checkLeakedPassword(password);
-      if (leakCheck && leakCheck.isLeaked) {
-        guidanceInfo = {
-          status: 'alert',
-          icon: '⚠️',
-          text: 'Compromised! ' + (leakCheck.reason || 'Found in public breach digests. Regenerate recommended.')
-        };
-        bits = Math.min(bits, 20);
-      }
+    if (!accepted) {
+      showToast('Could not generate a safe candidate. Please try again.', 'error');
+      return;
     }
 
-    modeOutputs[currentMode] = {
-      password,
-      bits,
-      guidance: guidanceInfo
+    // A mode switch may have happened while the hash was being computed.
+    if (mode !== currentMode) return;
+
+    modeOutputs[mode] = {
+      password: accepted.password,
+      bits: accepted.bits,
+      guidance: accepted.guidance
     };
 
-    passText.textContent = password;
-    updateStrengthUI(bits, guidanceInfo);
-    addToHistory(password);
+    passText.textContent = accepted.password;
+    updateStrengthUI(accepted.bits, accepted.guidance);
+    addToHistory(accepted.password);
 
     // Rotate icon animation
     const icon = genBtn.querySelector('svg');
@@ -575,6 +631,11 @@
   }
 
   function renderHistory() {
+    // Avoid destroying focus while the user is interacting with a history
+    // item during the periodic 30-second refresh.
+    if (histList.contains && document.activeElement && histList.contains(document.activeElement)) {
+      return;
+    }
     histList.innerHTML = '';
     history.forEach((item) => {
       const li = document.createElement('li');
@@ -654,13 +715,34 @@
   }
 
   // ── Clipboard & Auto-wipe Timer ─────────────────────────────
+  async function announceCopied(text) {
+    // Reading back the clipboard needs a permission and a user gesture in
+    // several browsers. Check now, while we still have that gesture, so the
+    // toast does not promise an auto-clear that cannot happen.
+    let canVerify = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function' &&
+          navigator.permissions && typeof navigator.permissions.query === 'function') {
+        const status = await navigator.permissions.query({ name: 'clipboard-read' });
+        if (status.state === 'granted') {
+          canVerify = (await navigator.clipboard.readText()) === text;
+        }
+      }
+    } catch (_) {}
+
+    startAutoWipe(text, canVerify);
+    showToast(
+      canVerify ? 'Copied! Will auto-clear in 30s' : 'Copied! Clear your clipboard when done',
+      canVerify ? 'success' : 'info'
+    );
+  }
+
   async function copyText(text) {
     if (!text) { showToast('Nothing to copy', 'error'); return; }
     triggerHaptic();
     try {
       await navigator.clipboard.writeText(text);
-      startAutoWipe(text);
-      showToast('Copied! Will auto-clear in 30s', 'success');
+      await announceCopied(text);
     } catch {
       // Secure fallback
       const ta = document.createElement('textarea');
@@ -672,23 +754,28 @@
         document.body.appendChild(ta);
         ta.focus();
         ta.select();
-        document.execCommand('copy');
-        startAutoWipe(text);
-        showToast('Copied! Will auto-clear in 30s', 'success');
+        const copied = document.execCommand('copy');
+        if (!copied) {
+          showToast('Copy failed. Please select and copy manually.', 'error');
+          return;
+        }
+        await announceCopied(text);
       } finally {
         if (ta.parentNode) document.body.removeChild(ta);
       }
     }
   }
 
-  function startAutoWipe(copiedText) {
+  function startAutoWipe(copiedText, canVerify) {
     currentCopiedText = copiedText;
     clearTimeout(clipboardWipeTimer);
+    if (!canVerify) return;
     clipboardWipeTimer = setTimeout(async () => {
       try {
         const readText = await navigator.clipboard.readText();
         if (readText === currentCopiedText) {
           await navigator.clipboard.writeText('');
+          currentCopiedText = null;
           showToast('Clipboard auto-cleared for security', 'info');
         }
       } catch (_) {}
@@ -706,7 +793,7 @@
   }
 
   function copyCurrentPassword() {
-    const text = passText.textContent.trim();
+    const text = passText.textContent;
     if (!text) { showToast('Generate an output first', 'error'); return; }
 
     copyBtn.classList.add('copied');
@@ -783,33 +870,32 @@
     if (lastActiveModalTrigger) lastActiveModalTrigger.focus();
   }
 
+  function buildSafeCandidate(mode) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const candidate = buildCandidate(mode);
+      if (!candidate) return null;
+      if (!isCandidateLeaked(candidate.password)) return candidate.password;
+    }
+    return null;
+  }
+
   function renderBulkPasswords() {
     const rawCount = parseInt(bulkCountSelect.value, 10);
     const count = (isNaN(rawCount) ? 10 : Math.min(50, Math.max(1, rawCount)));
+    const mode = currentMode;
     const items = [];
 
     for (let i = 0; i < count; i++) {
-      if (currentMode === 'password') {
-        const rawLen = parseInt(lengthBox.value, 10);
-        const len = (isNaN(rawLen) ? 16 : Math.min(128, Math.max(4, rawLen)));
-        const excludeAmbiguous = togAmbiguous.classList.contains('active');
-        const customSym = customSymbolsInput.value || DEFAULT_SYMBOLS;
-        const activeSets = getActiveCharsets(toggleEls, excludeAmbiguous, customSym);
-        items.push(generateStandardPassword(len, activeSets));
-      } else if (currentMode === 'passphrase') {
-        const rawCount2 = parseInt(lengthBox.value, 10);
-        const wordCount = (isNaN(rawCount2) ? 4 : Math.min(10, Math.max(3, rawCount2)));
-        const rawSep = selectSeparator.value;
-        const safeSep = ALLOWED_SEPARATORS.includes(rawSep) ? rawSep : 'hyphen';
-        const separator = SEP_MAP[safeSep];
-        const capitalize = togCapitalize.classList.contains('active');
-        const includeNumber = togIncludeNum.classList.contains('active');
-        items.push(generatePassphrase(wordCount, separator, capitalize, includeNumber));
-      } else {
-        const rawLen = parseInt(lengthBox.value, 10);
-        const len = (isNaN(rawLen) ? 6 : Math.min(16, Math.max(4, rawLen)));
-        items.push(generatePIN(len));
+      const candidate = buildSafeCandidate(mode);
+      if (!candidate) {
+        if (i === 0) {
+          showToast('Enable at least one character set', 'error');
+        } else {
+          showToast('Could not generate safe values. Please try again.', 'error');
+        }
+        break;
       }
+      items.push(candidate);
     }
 
     bulkTextarea.value = items.join('\n');
@@ -825,8 +911,10 @@
     const randHex = Array.from(crypto.getRandomValues(new Uint8Array(4)))
       .map(b => b.toString(16).padStart(2, '0')).join('');
     a.download = `${currentMode}_${randHex}.txt`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
     showToast('Downloaded TXT file', 'success');
   }
 
@@ -834,18 +922,23 @@
   let cleanupQrFocus = null;
 
   function openQrModal() {
-    const text = passText.textContent.trim();
+    const text = passText.textContent;
     if (!text) {
       showToast('Generate an output first', 'error');
       return;
     }
     lastActiveModalTrigger = qrBtn;
-    if (window.QRCode && typeof window.QRCode.renderToElement === 'function') {
-      window.QRCode.renderToElement(qrContainer, text, {
-        fgColor: '#0a0a0f',
-        bgColor: '#ffffff',
-        margin: 2
-      });
+    try {
+      if (window.QRCode && typeof window.QRCode.renderToElement === 'function') {
+        window.QRCode.renderToElement(qrContainer, text, {
+          fgColor: '#0a0a0f',
+          bgColor: '#ffffff',
+          margin: 2
+        });
+      }
+    } catch (_) {
+      showToast('This output is too long to encode as a QR code', 'error');
+      return;
     }
     qrModal.classList.add('open');
     cleanupQrFocus = trapFocus(qrModal, closeQrModal);
@@ -858,6 +951,14 @@
   }
 
   // ── Encrypted Vault Management ──────────────────────────────
+  function readStoredVault() {
+    try {
+      return localStorage.getItem('passgen_vault');
+    } catch (_) {
+      return null;
+    }
+  }
+
   function resetVaultAutoLock() {
     clearTimeout(vaultAutoLockTimer);
     vaultAutoLockTimer = setTimeout(() => {
@@ -914,8 +1015,8 @@
   async function handleCreateVault() {
     const p1 = setupPasscode ? setupPasscode.value : '';
     const p2 = confirmPasscode ? confirmPasscode.value : '';
-    if (!p1 || p1.length < 6) {
-      showToast('Passcode must be at least 6 characters', 'error');
+    if (!p1 || p1.length < 10) {
+      showToast('Passcode must be at least 10 characters', 'error');
       return;
     }
     if (p1 !== p2) {
@@ -949,7 +1050,7 @@
       return;
     }
 
-    const raw = localStorage.getItem('passgen_vault');
+    const raw = readStoredVault();
     if (!raw) {
       showToast('No vault found', 'error');
       return;
@@ -960,6 +1061,16 @@
       const items = await window.VaultCrypto.decryptVault(bundle, p);
       vaultUnlockedItems = items;
       vaultPasscode = p;
+
+      // Transparently upgrade vaults created before the 600k iteration change.
+      const usedIterations = window.VaultCrypto.getBundleIterations(bundle);
+      if (usedIterations === null || usedIterations < window.VaultCrypto.KDF_ITERATIONS) {
+        try {
+          const upgraded = await window.VaultCrypto.encryptVault(items, p);
+          localStorage.setItem('passgen_vault', JSON.stringify(upgraded));
+        } catch (_) {}
+      }
+
       if (unlockPasscode) unlockPasscode.value = '';
       showToast('Vault unlocked successfully!', 'success');
 
@@ -973,10 +1084,51 @@
     }
   }
 
+  async function handleChangeVaultPasscode() {
+    if (vaultUnlockedItems === null || !vaultPasscode) {
+      showToast('Unlock the vault first', 'error');
+      return;
+    }
+
+    const newPasscode = await askPasscode(
+      'Change Master Passcode',
+      'Enter a new master passcode (at least 10 characters).'
+    );
+    if (!newPasscode) return;
+    if (newPasscode.length < 10) {
+      showToast('Passcode must be at least 10 characters', 'error');
+      return;
+    }
+
+    const confirmPasscode = await askPasscode(
+      'Change Master Passcode',
+      'Re-enter the new master passcode to confirm.'
+    );
+    if (!confirmPasscode) return;
+    if (confirmPasscode !== newPasscode) {
+      showToast('Passcodes do not match', 'error');
+      return;
+    }
+
+    try {
+      const bundle = await window.VaultCrypto.encryptVault(vaultUnlockedItems, newPasscode);
+      localStorage.setItem('passgen_vault', JSON.stringify(bundle));
+      vaultPasscode = newPasscode;
+      resetVaultAutoLock();
+      showToast('Master passcode updated', 'success');
+    } catch (err) {
+      showToast('Failed to update passcode: ' + err.message, 'error');
+    }
+  }
+
   function lockVault() {
     vaultPasscode = null;
     vaultUnlockedItems = null;
     clearTimeout(vaultAutoLockTimer);
+    if (vaultList) vaultList.innerHTML = '';
+    if (vaultItemCount) vaultItemCount.textContent = '0 items';
+    if (vaultItemTitle) vaultItemTitle.value = '';
+    if (vaultFileInput) vaultFileInput.value = '';
     if (vaultSetupView) vaultSetupView.hidden = true;
     if (vaultUnlockView) vaultUnlockView.hidden = false;
     if (vaultContentView) vaultContentView.hidden = true;
@@ -989,7 +1141,7 @@
       return;
     }
 
-    const raw = localStorage.getItem('passgen_vault');
+    const raw = readStoredVault();
     if (!raw || vaultUnlockedItems === null) {
       openVaultModal();
       showToast('Unlock or create vault to save', 'info');
@@ -1038,7 +1190,7 @@
 
     if (vaultUnlockedItems.length === 0) {
       const emptyLi = document.createElement('li');
-      emptyLi.style.cssText = 'text-align: center; color: var(--muted); padding: 20px; font-size: 13px;';
+      emptyLi.className = 'vault-empty';
       emptyLi.textContent = 'No saved passwords yet.';
       vaultList.appendChild(emptyLi);
       return;
@@ -1091,7 +1243,9 @@
       delBtn.title = 'Delete';
       delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
       delBtn.addEventListener('click', () => {
-        deleteVaultItem(item.id);
+        if (confirm(`Delete "${item.title}" from the vault?`)) {
+          deleteVaultItem(item.id);
+        }
       });
 
       actionsDiv.append(eyeBtn, copyBtnItem, delBtn);
@@ -1132,58 +1286,130 @@
     }
   }
 
+  function askPasscode(title, description) {
+    if (!passcodeModal) {
+      // Fail closed rather than falling back to a plaintext window.prompt().
+      return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+      passcodeModalResolve = resolve;
+      passcodeModalReturnFocus = document.activeElement;
+      if (passcodeModalTitle) passcodeModalTitle.textContent = title;
+      if (passcodeModalDesc) passcodeModalDesc.textContent = description;
+      if (passcodeModalInput) passcodeModalInput.value = '';
+      passcodeModal.classList.add('open');
+      cleanupPasscodeFocus = trapFocus(passcodeModal, () => closePasscodeModal(null));
+      if (passcodeModalInput) {
+        passcodeModalInput.focus();
+        if (typeof passcodeModalInput.select === 'function') passcodeModalInput.select();
+      }
+    });
+  }
+
+  function closePasscodeModal(value = null) {
+    if (!passcodeModal) return;
+    passcodeModal.classList.remove('open');
+    if (cleanupPasscodeFocus) {
+      cleanupPasscodeFocus();
+      cleanupPasscodeFocus = null;
+    }
+    if (passcodeModalInput) passcodeModalInput.value = '';
+    const resolve = passcodeModalResolve;
+    passcodeModalResolve = null;
+    if (resolve) resolve(value);
+    const returnFocus = passcodeModalReturnFocus;
+    passcodeModalReturnFocus = null;
+    if (returnFocus && typeof returnFocus.focus === 'function') {
+      try { returnFocus.focus(); } catch (_) {}
+    }
+  }
+
+  function submitPasscodeModal() {
+    const value = passcodeModalInput ? passcodeModalInput.value.trim() : '';
+    if (!value) {
+      showToast('Enter a passcode', 'error');
+      return;
+    }
+    closePasscodeModal(value);
+  }
+
   async function handleImportVaultFile(file) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (e) => {
       const text = e.target.result;
-      let passcode = vaultPasscode;
-      if (!passcode) {
-        passcode = prompt('Enter the Master Passcode used to encrypt this backup:');
-        if (!passcode) return;
-      }
       try {
-        const importedItems = await window.VaultCrypto.importVaultBackup(text, passcode);
+        const backupPasscode = await askPasscode(
+          'Restore Encrypted Backup',
+          'Enter the Master Passcode that was used to encrypt this backup file.'
+        );
+        if (!backupPasscode) return;
+
+        const importedItems = await window.VaultCrypto.importVaultBackup(text, backupPasscode);
         if (!Array.isArray(importedItems)) {
           showToast('Invalid backup content', 'error');
           return;
         }
 
-        let finalItems;
-        if (vaultUnlockedItems && vaultUnlockedItems.length > 0) {
-          const shouldMerge = confirm(`Imported ${importedItems.length} items.\nClick OK to MERGE with current ${vaultUnlockedItems.length} items, or CANCEL to REPLACE.`);
-          if (shouldMerge) {
-            const existingIds = new Set(vaultUnlockedItems.map(i => i.id));
-            const newItems = importedItems.filter(i => !existingIds.has(i.id));
-            finalItems = [...newItems, ...vaultUnlockedItems];
-          } else {
-            finalItems = importedItems;
+        const hasExistingVault = !!readStoredVault();
+        let finalItems = importedItems;
+        let targetPasscode = backupPasscode;
+
+        if (hasExistingVault) {
+          if (vaultUnlockedItems !== null && vaultPasscode) {
+            const shouldMerge = confirm(
+              `Imported ${importedItems.length} items.\n\n` +
+              `OK: merge with your current ${vaultUnlockedItems.length} items.\n` +
+              `Cancel: replace the existing vault.`
+            );
+            if (shouldMerge) {
+              const existingIds = new Set(vaultUnlockedItems.map(i => i.id));
+              const newItems = importedItems.filter(i => !existingIds.has(i.id));
+              finalItems = [...newItems, ...vaultUnlockedItems];
+              targetPasscode = vaultPasscode;
+            } else if (!confirm(
+              'Replace the existing vault with this backup? This cannot be undone.'
+            )) {
+              return;
+            }
+          } else if (!confirm(
+            'A vault already exists and is locked. Replace it with this backup? ' +
+            'Your existing vault items will be permanently lost.'
+          )) {
+            return;
           }
-        } else {
-          finalItems = importedItems;
         }
 
-        vaultPasscode = passcode;
-        vaultUnlockedItems = finalItems;
-        const bundle = await window.VaultCrypto.encryptVault(finalItems, passcode);
+        const bundle = await window.VaultCrypto.encryptVault(finalItems, targetPasscode);
         localStorage.setItem('passgen_vault', JSON.stringify(bundle));
+
+        vaultPasscode = targetPasscode;
+        vaultUnlockedItems = finalItems;
 
         if (vaultSetupView) vaultSetupView.hidden = true;
         if (vaultUnlockView) vaultUnlockView.hidden = true;
         if (vaultContentView) vaultContentView.hidden = false;
         renderVaultList();
         resetVaultAutoLock();
-        showToast(`Successfully restored ${importedItems.length} items!`, 'success');
+        showToast(
+          `Successfully restored ${importedItems.length} item${importedItems.length === 1 ? '' : 's'}!`,
+          'success'
+        );
       } catch (err) {
         showToast(err.message || 'Decryption failed: Incorrect passcode', 'error');
       }
     };
+    reader.onerror = () => showToast('Could not read the backup file', 'error');
     reader.readAsText(file);
   }
 
   // ── Theme Switcher ──────────────────────────────────────────
   function initTheme() {
-    let saved = localStorage.getItem('passgen_theme');
+    let saved = null;
+    try {
+      saved = localStorage.getItem('passgen_theme');
+    } catch (_) {}
     if (!saved) {
       // Auto detect prefers-color-scheme
       if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
@@ -1203,10 +1429,26 @@
     } else {
       document.documentElement.setAttribute('data-theme', themeName);
     }
-    localStorage.setItem('passgen_theme', themeName);
+    try {
+      localStorage.setItem('passgen_theme', themeName);
+    } catch (_) {}
+
+    const themeColors = {
+      violet: '#7c3aed',
+      emerald: '#059669',
+      sapphire: '#2563eb',
+      cyberpunk: '#d946ef',
+      light: '#f8fafc'
+    };
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta && themeColors[themeName]) {
+      themeMeta.setAttribute('content', themeColors[themeName]);
+    }
 
     document.querySelectorAll('.theme-dot').forEach(dot => {
-      dot.classList.toggle('active', dot.getAttribute('data-set-theme') === themeName);
+      const isActive = dot.getAttribute('data-set-theme') === themeName;
+      dot.classList.toggle('active', isActive);
+      dot.setAttribute('aria-pressed', isActive.toString());
     });
   }
 
@@ -1230,7 +1472,7 @@
   lengthBox.addEventListener('input', () => {
     const v = parseInt(lengthBox.value, 10);
     const max = currentMode === 'password' ? 128 : (currentMode === 'pin' ? 16 : 10);
-    const min = currentMode === 'password' ? 4 : (currentMode === 'pin' ? 4 : 3);
+    const min = 4;
     if (!isNaN(v) && v >= min && v <= max) {
       slider.value = v;
       updateLength(v);
@@ -1250,8 +1492,7 @@
   [...toggleEls, togAmbiguous, togCapitalize, togIncludeNum].forEach(el => {
     if (!el) return;
     function toggle() {
-      const active = el.classList.toggle('active');
-      el.setAttribute('aria-checked', active.toString());
+      setToggleState(el, !el.classList.contains('active'));
       saveSettings();
     }
     el.addEventListener('click', toggle);
@@ -1267,19 +1508,8 @@
     saveSettings();
   });
 
-  // One-click regeneration on clicking the password output box
-  passBox.addEventListener('click', (e) => {
-    if (e.target.closest('.pass-actions')) return; // ignore clicks on copy or QR button
-    generate();
-  });
-  passBox.addEventListener('keydown', (e) => {
-    if (e.key === ' ' || e.key === 'Enter') {
-      if (!e.target.closest('.pass-actions')) {
-        e.preventDefault();
-        generate();
-      }
-    }
-  });
+  // One-click regeneration via the dedicated output action button.
+  if (regenBtn) regenBtn.addEventListener('click', generate);
 
   genBtn.addEventListener('click', generate);
   copyBtn.addEventListener('click', copyCurrentPassword);
@@ -1301,7 +1531,7 @@
 
   // Vault modal events
   if (openVaultBtn) openVaultBtn.addEventListener('click', openVaultModal);
-  if (saveVaultBtn) saveVaultBtn.addEventListener('click', () => saveItemToVault('', passText.textContent.trim()));
+  if (saveVaultBtn) saveVaultBtn.addEventListener('click', () => saveItemToVault('', passText.textContent));
   if (closeVaultModalBtn) closeVaultModalBtn.addEventListener('click', closeVaultModal);
   if (vaultModal) {
     vaultModal.addEventListener('click', e => { if (e.target === vaultModal) closeVaultModal(); });
@@ -1311,9 +1541,10 @@
   if (btnCreateVault) btnCreateVault.addEventListener('click', handleCreateVault);
   if (btnUnlockVault) btnUnlockVault.addEventListener('click', handleUnlockVault);
   if (btnLockVault) btnLockVault.addEventListener('click', () => { lockVault(); showToast('Vault locked', 'info'); });
+  if (btnChangePasscode) btnChangePasscode.addEventListener('click', handleChangeVaultPasscode);
   if (btnSaveCurrentToVault) {
     btnSaveCurrentToVault.addEventListener('click', () => {
-      saveItemToVault(vaultItemTitle.value, passText.textContent.trim());
+      saveItemToVault(vaultItemTitle.value, passText.textContent);
       if (vaultItemTitle) vaultItemTitle.value = '';
     });
   }
@@ -1330,6 +1561,22 @@
     vaultFileInput.addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
       if (file) handleImportVaultFile(file);
+    });
+  }
+
+  // Backup passcode modal
+  if (passcodeModalOk) passcodeModalOk.addEventListener('click', submitPasscodeModal);
+  if (passcodeModalCancel) passcodeModalCancel.addEventListener('click', () => closePasscodeModal(null));
+  if (closePasscodeBtn) closePasscodeBtn.addEventListener('click', () => closePasscodeModal(null));
+  if (passcodeModal) {
+    passcodeModal.addEventListener('click', e => { if (e.target === passcodeModal) closePasscodeModal(null); });
+  }
+  if (passcodeModalInput) {
+    passcodeModalInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPasscodeModal();
+      }
     });
   }
 
@@ -1378,8 +1625,14 @@
   function initServiceWorkerUpdater() {
     if (!('serviceWorker' in navigator)) return;
 
-    // Reload once when the new active service worker takes control
+    // On the very first install the new worker claims this page; there is no
+    // old version to refresh away from. Only reload for actual updates.
+    let hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
       if (isRefreshing) return;
       isRefreshing = true;
       window.location.reload();
@@ -1457,7 +1710,13 @@
       showUpdateBanner,
       hideUpdateBanner,
       applyUpdate,
-      generate
+      generate,
+      setMode,
+      buildCandidate,
+      buildSafeCandidate,
+      isCandidateLeaked,
+      clampModeLength,
+      renderBulkPasswords
     });
   }
 })();

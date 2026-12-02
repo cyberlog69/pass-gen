@@ -12,6 +12,7 @@ These signatures represent a public blocklist of known compromised tokens harves
 from historical public breaches (SecLists, RockYou, NCSC), NOT user credentials or secrets.
 """
 
+import re
 import sys
 import json
 from pathlib import Path
@@ -59,8 +60,37 @@ BREACH_SIGNATURE_BASELINE = [
 
 
 def escape_js_token(raw_token: str) -> str:
-    """Safely escape token string for JavaScript single-quote string literal."""
-    return raw_token.replace('\\', '\\\\').replace("'", "\\'").replace('\n', '\\n').replace('\r', '')
+    """Safely escape token string for a JavaScript single-quote literal."""
+    return (
+        raw_token
+        .replace('\\', '\\\\')
+        .replace("'", "\\'")
+        .replace('\n', '\\n')
+        .replace('\r', '\\r')
+        .replace('\t', '\\t')
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
+
+
+def is_signature_allowed(token: str) -> bool:
+    """Filter harvested noise without dropping useful long passwords."""
+    if not (4 <= len(token) <= 64):
+        return False
+    # HTML entities, placeholder values, and control characters are harvest
+    # artefacts from default-credential pages, not useful signatures.
+    if token.startswith('&') or '&#' in token:
+        return False
+    if token.startswith('<') and token.endswith('>'):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        return False
+    if not any(ch.isalnum() for ch in token):
+        return False
+    # Never turn the whole 4-digit PIN space into a "breached password" list.
+    if re.fullmatch(r'\d{4}', token):
+        return False
+    return True
 
 
 def main():
@@ -76,21 +106,20 @@ def main():
     # 1. Add core baseline first
     for token in BREACH_SIGNATURE_BASELINE:
         clean = token.strip().lower()
-        if clean and clean not in seen:
+        if clean and is_signature_allowed(clean) and clean not in seen:
             seen.add(clean)
             selected_signatures.append(clean)
 
-    # 2. Add all harvested signatures
+    # 2. Add harvested signatures in source order (roughly frequency order).
     with open(source_file, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             token = line.strip()
-            if 3 <= len(token) <= 64:
-                lower = token.lower()
-                if lower not in seen:
-                    seen.add(lower)
-                    selected_signatures.append(lower)
-                    if len(selected_signatures) >= TARGET_COUNT:
-                        break
+            lower = token.lower()
+            if is_signature_allowed(lower) and lower not in seen:
+                seen.add(lower)
+                selected_signatures.append(lower)
+                if len(selected_signatures) >= TARGET_COUNT:
+                    break
     print(f"[+] Selected top {len(selected_signatures):,} threat intelligence signatures for offline JS runtime.")
 
     # Format into JS array items (8 items per line for readability)
@@ -110,7 +139,8 @@ def main():
   'use strict';
 
   // ── Curated Offline Database of Most Common Leaked & Dangerous Passwords ──
-  // Automatically compiled from public breach intelligence (SecLists 10k, DarkWeb dumps, HIBP digests).
+  // Automatically compiled from public breach intelligence (SecLists, Pwdb,
+  // DarkWeb, NCSC, and default-credential lists). PIN-space entries are excluded.
   // Total compiled breach signatures: {len(selected_signatures):,} entries.
   const COMMON_LEAKED_PASSWORDS = new Set([
 {signatures_js_block}
@@ -200,7 +230,7 @@ def main():
             with open(META_FILE, "r", encoding="utf-8") as f:
                 meta = json.load(f)
             meta["exported_js_signatures"] = len(selected_signatures)
-            meta["database_files"]["breach_signatures"] = str(source_file.relative_to(PROJECT_ROOT))
+            meta["database_files"]["breach_signatures"] = source_file.relative_to(PROJECT_ROOT).as_posix()
             with open(META_FILE, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
         except Exception:

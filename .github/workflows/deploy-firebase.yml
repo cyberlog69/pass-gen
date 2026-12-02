@@ -9,6 +9,10 @@ permissions:
   contents: read
   checks: write
 
+concurrency:
+  group: firebase-live
+  cancel-in-progress: false
+
 jobs:
   build_and_deploy:
     name: Test & Deploy to Live PWA
@@ -24,6 +28,10 @@ jobs:
 
       - name: Run Cryptography & PWA Tests
         run: node tests/run-tests.js
+
+      - name: Stamp Service Worker Cache Version
+        run: |
+          sed -i "s/const CACHE_NAME = 'passgen-v8';/const CACHE_NAME = 'passgen-${GITHUB_SHA::12}';/" sw.js
 
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0

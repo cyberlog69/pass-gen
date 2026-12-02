@@ -44,8 +44,10 @@ class StandaloneBloomFilter:
 
     def _get_hashes(self, item_bytes: bytes):
         """Kirsch-Mitzenmacher optimization: generate k hash indices using 2 hash values."""
-        h1 = int.from_bytes(hashlib.sha256(item_bytes).digest()[:8], 'big')
-        h2 = int.from_bytes(hashlib.md5(item_bytes).digest()[:8], 'big')
+        # Domain-separated SHA-256 avoids relying on MD5 and is reproducible
+        # in the browser with WebCrypto if this filter is wired up client-side.
+        h1 = int.from_bytes(hashlib.sha256(b'\x00' + item_bytes).digest()[:8], 'big')
+        h2 = int.from_bytes(hashlib.sha256(b'\x01' + item_bytes).digest()[:8], 'big')
         for i in range(self.k):
             yield (h1 + i * h2) % self.m
 
@@ -104,7 +106,7 @@ def main():
             with open(META_FILE, "r", encoding="utf-8") as f:
                 meta = json.load(f)
             meta["bloom_filter"] = {
-                "file": str(BLOOM_BIN.relative_to(PROJECT_ROOT)),
+                "file": BLOOM_BIN.relative_to(PROJECT_ROOT).as_posix(),
                 "size_bytes": len(bf.bit_array),
                 "k_hashes": bf.k,
                 "m_bits": bf.m,

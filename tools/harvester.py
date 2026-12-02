@@ -114,7 +114,7 @@ def normalize_threat_token(candidate: str) -> str:
     return ""
 
 
-def harvest_public_lists(signatures: Set[str], telemetry: Dict[str, Any]):
+def harvest_public_lists(signatures: Dict[str, None], telemetry: Dict[str, Any]):
     """Fetch publicly curated breach wordlists via HTTP."""
     if not httpx:
         print("[!] httpx not installed. Skipping public HTTP harvesting.")
@@ -136,7 +136,7 @@ def harvest_public_lists(signatures: Set[str], telemetry: Dict[str, Any]):
                         val = line.split(",")[0] if is_csv else line
                         cleaned = normalize_threat_token(val)
                         if cleaned:
-                            signatures.add(cleaned)
+                            signatures[cleaned] = None
                             count += 1
                     print(f"    [+] Retrieved {count} entries from {name}")
                     telemetry["sources"][name] = {
@@ -182,7 +182,7 @@ def harvest_hibp_samples(prefixes: list, hashes: Set[str], telemetry: Dict[str, 
                 print(f"    [-] HIBP Range {pref} error: {e}")
 
 
-def harvest_local_files(file_paths: list, signatures: Set[str]):
+def harvest_local_files(file_paths: list, signatures: Dict[str, None]):
     """Harvest from local wordlist files."""
     for path_str in file_paths:
         p = Path(path_str)
@@ -196,7 +196,7 @@ def harvest_local_files(file_paths: list, signatures: Set[str]):
                 for line in f:
                     cand = normalize_threat_token(line)
                     if cand:
-                        signatures.add(cand)
+                        signatures[cand] = None
                         count += 1
             print(f"    [+] Ingested {count} entries from {p.name}")
         except Exception as e:
@@ -212,7 +212,9 @@ def main():
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    signatures: Set[str] = set()
+    # Dict preserves source order (roughly frequency order in the upstream
+    # lists). The exporter uses that order to choose its 20k subset.
+    signatures: Dict[str, None] = {}
     hashes: Set[str] = set()
 
     telemetry: Dict[str, Any] = {
@@ -223,7 +225,7 @@ def main():
 
     # 1. Baseline credentials
     for token in CORE_BREACH_BASELINE:
-        signatures.add(token)
+        signatures[token] = None
     print(f"[*] Ingested {len(CORE_BREACH_BASELINE)} baseline credentials.")
 
     # 2. Network crawl
@@ -243,8 +245,8 @@ def main():
         h = hashlib.sha1(token.encode("utf-8", errors="ignore")).hexdigest().upper()
         hashes.add(h)
 
-    # 5. Persist breach threat signatures (sorted)
-    sorted_signatures = sorted(signatures, key=lambda s: (len(s), s))
+    # 5. Persist breach threat signatures in source/frequency order
+    sorted_signatures = list(signatures.keys())
     # codeql[py/clear-text-storage-sensitive-data]
     with open(SIG_FILE, "w", encoding="utf-8") as f:
         for token in sorted_signatures:
@@ -261,8 +263,8 @@ def main():
     telemetry["total_passwords"] = len(sorted_signatures)
     telemetry["total_sha1_hashes"] = len(sorted_hashes)
     telemetry["database_files"] = {
-        "breach_signatures": str(SIG_FILE.relative_to(PROJECT_ROOT)),
-        "leaked_hashes": str(HASH_FILE.relative_to(PROJECT_ROOT))
+        "breach_signatures": SIG_FILE.relative_to(PROJECT_ROOT).as_posix(),
+        "leaked_hashes": HASH_FILE.relative_to(PROJECT_ROOT).as_posix()
     }
 
     with open(META_FILE, "w", encoding="utf-8") as f:

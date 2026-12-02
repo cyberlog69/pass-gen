@@ -57,19 +57,20 @@
     return msg.slice(dataBytes.length);
   }
 
-  // QR Code specs for byte mode, Error Correction Level L (supports up to 154 characters for V1-V8)
-  // [version, totalBytes, dataBytes, numEC, ecBlocks]
+  // QR Code byte-mode specifications for error correction level L.
+  // `blocks` contains the data-codeword count for each block. Versions 10+
+  // use unequal blocks; splitting evenly would silently drop data.
   const VERSIONS = [
-    [1, 26, 19, 7, 1],
-    [2, 44, 34, 10, 1],
-    [3, 70, 55, 15, 1],
-    [4, 100, 80, 20, 1],
-    [5, 134, 108, 26, 1],
-    [6, 172, 136, 18, 2],
-    [7, 196, 156, 20, 2],
-    [8, 242, 194, 24, 2],
-    [9, 292, 232, 30, 2],
-    [10, 346, 274, 18, 4]
+    { version: 1, total: 26, data: 19, ec: 7, blocks: [19] },
+    { version: 2, total: 44, data: 34, ec: 10, blocks: [34] },
+    { version: 3, total: 70, data: 55, ec: 15, blocks: [55] },
+    { version: 4, total: 100, data: 80, ec: 20, blocks: [80] },
+    { version: 5, total: 134, data: 108, ec: 26, blocks: [108] },
+    { version: 6, total: 172, data: 136, ec: 18, blocks: [68, 68] },
+    { version: 7, total: 196, data: 156, ec: 20, blocks: [78, 78] },
+    { version: 8, total: 242, data: 194, ec: 24, blocks: [97, 97] },
+    { version: 9, total: 292, data: 232, ec: 30, blocks: [116, 116] },
+    { version: 10, total: 346, data: 274, ec: 18, blocks: [68, 68, 69, 69] }
   ];
 
   // Alignment pattern row/col coordinates per version
@@ -86,21 +87,27 @@
     [6, 28, 50]       // V10
   ];
 
-  function getVersionInfo(dataLength) {
-    for (let i = 0; i < VERSIONS.length; i++) {
-      const [ver, , dataCapacity] = VERSIONS[i];
-      // Byte mode overhead: 4 bits mode + 8 bits length (for V1-V9) or 16 bits (for V10+)
-      const overhead = ver < 10 ? 2 : 3;
-      if (dataLength + overhead <= dataCapacity) {
-        return VERSIONS[i];
+  const VERSION_INFO = {
+    7: 0x07C94,
+    8: 0x085BC,
+    9: 0x09A99,
+    10: 0x0A4D3
+  };
+
+  function getVersionInfo(byteLength) {
+    for (const verInfo of VERSIONS) {
+      // Byte mode overhead: 4 bits mode + 8-bit length (V1-V9) or
+      // 16-bit length (V10+). Three bytes is conservative for V10.
+      const overhead = verInfo.version < 10 ? 2 : 3;
+      if (byteLength + overhead <= verInfo.data) {
+        return verInfo;
       }
     }
-    return VERSIONS[VERSIONS.length - 1];
+    return null;
   }
 
-  function encodeData(text, version, dataCapacity) {
-    const encoder = new TextEncoder();
-    const rawBytes = encoder.encode(text);
+  function encodeData(rawBytes, verInfo) {
+    const { version, data: dataCapacity } = verInfo;
     const bits = [];
 
     function pushBits(val, length) {
@@ -121,8 +128,12 @@
       pushBits(rawBytes[i], 8);
     }
 
-    // Terminator (up to 4 zeroes)
     const totalDataBits = dataCapacity * 8;
+    if (bits.length > totalDataBits) {
+      throw new Error('QR payload exceeds selected version capacity');
+    }
+
+    // Terminator (up to 4 zeroes)
     const termLen = Math.min(4, totalDataBits - bits.length);
     for (let i = 0; i < termLen; i++) bits.push(0);
 
@@ -149,28 +160,28 @@
   }
 
   function buildInterleavedCodewords(dataBytes, verInfo) {
-    const [, , dataCapacity, numEC, numBlocks] = verInfo;
-    const blockDataLen = Math.floor(dataCapacity / numBlocks);
-    const ecCodewords = [];
+    const { ec, blocks } = verInfo;
     const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
 
-    for (let b = 0; b < numBlocks; b++) {
-      const slice = dataBytes.slice(b * blockDataLen, (b + 1) * blockDataLen);
+    for (const blockLength of blocks) {
+      const slice = dataBytes.slice(offset, offset + blockLength);
+      offset += blockLength;
       dataBlocks.push(slice);
-      ecCodewords.push(calculateECC(slice, numEC));
+      ecBlocks.push(calculateECC(slice, ec));
     }
 
     const result = [];
-    // Interleave data
-    for (let i = 0; i < blockDataLen; i++) {
-      for (let b = 0; b < numBlocks; b++) {
-        result.push(dataBlocks[b][i]);
+    const maxDataLength = Math.max(...blocks);
+    for (let i = 0; i < maxDataLength; i++) {
+      for (const block of dataBlocks) {
+        if (i < block.length) result.push(block[i]);
       }
     }
-    // Interleave EC
-    for (let i = 0; i < numEC; i++) {
-      for (let b = 0; b < numBlocks; b++) {
-        result.push(ecCodewords[b][i]);
+    for (let i = 0; i < ec; i++) {
+      for (const block of ecBlocks) {
+        result.push(block[i]);
       }
     }
 
@@ -223,13 +234,20 @@
       if (!isReserved[i][6]) setModule(i, 6, i % 2 === 0);
     }
 
-    // Alignment patterns
+    // Alignment patterns. Centers that overlap a finder/separator are
+    // skipped, but centers on a timing row/column must still be drawn.
+    function isFinderArea(row, col) {
+      return (row < 9 && col < 9) ||
+             (row < 9 && col >= size - 8) ||
+             (row >= size - 8 && col < 9);
+    }
+
     const alignCoords = ALIGNMENT_COORDS[version - 1];
     for (let i = 0; i < alignCoords.length; i++) {
       for (let j = 0; j < alignCoords.length; j++) {
         const ar = alignCoords[i];
         const ac = alignCoords[j];
-        if (isReserved[ar][ac]) continue;
+        if (isFinderArea(ar, ac)) continue;
 
         for (let r = -2; r <= 2; r++) {
           for (let c = -2; c <= 2; c++) {
@@ -254,6 +272,18 @@
       if (!isReserved[i][8]) setModule(i, 8, 0);
     }
 
+    // Version information blocks (versions 7 and above)
+    if (version >= 7) {
+      const versionBits = VERSION_INFO[version];
+      for (let i = 0; i < 18; i++) {
+        const bit = (versionBits >> i) & 1;
+        const a = size - 11 + (i % 3);
+        const b = Math.floor(i / 3);
+        setModule(b, a, bit); // top-right block
+        setModule(a, b, bit); // bottom-left block
+      }
+    }
+
     return { size, matrix, isReserved };
   }
 
@@ -264,27 +294,28 @@
     const { size, matrix } = matrixObj;
     const format = FORMAT_INFO_L_MASK0;
 
-    // Top-left and split corners
     for (let i = 0; i < 15; i++) {
       const bit = (format >> i) & 1;
-      // Along top-left
+
+      // First copy: vertical strip beside the top-left finder, then the
+      // horizontal strip below it. These must not be transposed.
       if (i <= 5) {
-        matrix[8][i] = bit;
+        matrix[i][8] = bit;
       } else if (i === 6) {
-        matrix[8][7] = bit;
+        matrix[7][8] = bit;
       } else if (i === 7) {
         matrix[8][8] = bit;
       } else if (i === 8) {
-        matrix[7][8] = bit;
+        matrix[8][7] = bit;
       } else {
-        matrix[14 - i][8] = bit;
+        matrix[8][14 - i] = bit;
       }
 
-      // Along edges
+      // Second copy: along the top-right and bottom-left edges.
       if (i < 8) {
-        matrix[size - 1 - i][8] = bit;
+        matrix[8][size - 1 - i] = bit;
       } else {
-        matrix[8][size - 15 + i] = bit;
+        matrix[size - 15 + i][8] = bit;
       }
     }
   }
@@ -305,8 +336,8 @@
         ? Array.from({ length: size }, (_, i) => size - 1 - i)
         : Array.from({ length: size }, (_, i) => i);
 
-      for (let r of rows) {
-        for (let c of cols) {
+      for (const r of rows) {
+        for (const c of cols) {
           if (!isReserved[r][c]) {
             let bit = 0;
             if (bitIdx < totalBits) {
@@ -331,11 +362,17 @@
   }
 
   function generateQRCodeMatrix(text) {
-    const verInfo = getVersionInfo(text.length);
-    const [version, , dataCapacity] = verInfo;
-    const dataBytes = encodeData(text, version, dataCapacity);
+    const encoder = new TextEncoder();
+    const rawBytes = encoder.encode(text);
+    const verInfo = getVersionInfo(rawBytes.length);
+
+    if (!verInfo) {
+      throw new Error('QR payload is too long');
+    }
+
+    const dataBytes = encodeData(rawBytes, verInfo);
     const codewords = buildInterleavedCodewords(dataBytes, verInfo);
-    const matrixObj = createMatrix(version);
+    const matrixObj = createMatrix(verInfo.version);
     placeData(matrixObj, codewords);
     applyFormatInfo(matrixObj);
     return matrixObj;

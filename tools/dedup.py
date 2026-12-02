@@ -35,13 +35,15 @@ def main():
     print("[*] Running deduplication and integrity verification...")
 
     source_file = SIG_FILE if SIG_FILE.is_file() else RAW_FALLBACK
-    signatures = set()
+    # Preserve file/source order: the exporter relies on it to pick the most
+    # common candidates rather than the shortest ones.
+    signatures = {}
     if source_file.is_file():
         with open(source_file, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 token = line.strip()
                 if 3 <= len(token) <= 128:
-                    signatures.add(token)
+                    signatures[token] = None
 
     hashes = set()
     if HASH_FILE.is_file():
@@ -56,8 +58,8 @@ def main():
         h = hashlib.sha1(token.encode("utf-8", errors="ignore")).hexdigest().upper()
         hashes.add(h)
 
-    # Sort & rewrite signatures
-    sorted_signatures = sorted(signatures, key=lambda s: (len(s), s))
+    # Rewrite in preserved order
+    sorted_signatures = list(signatures.keys())
     # codeql[py/clear-text-storage-sensitive-data]
     with open(SIG_FILE, "w", encoding="utf-8") as f:
         for token in sorted_signatures:
