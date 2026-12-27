@@ -1,6 +1,6 @@
 {
   "harvester_version": "1.0.0",
-  "timestamp": "2026-12-26T09:22:02.938797+00:00",
+  "timestamp": "2026-12-27T09:46:27.156447+00:00",
   "sources": {
     "SecLists-10k-Most-Common": {
       "status": "success",
@@ -8,9 +8,7 @@
       "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt"
     },
     "SecLists-Pwdb-Top-10000": {
-      "status": "success",
-      "entries": 9932,
-      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/Pwdb_top-10000.txt"
+      "status": "HTTP 503"
     },
     "SecLists-DarkWeb-Top-10000": {
       "status": "success",
@@ -18,14 +16,10 @@
       "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/darkweb2017_top-10000.txt"
     },
     "SecLists-NCSC-Top-100k": {
-      "status": "success",
-      "entries": 99559,
-      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt"
+      "status": "HTTP 503"
     },
     "SecLists-Top-Leaked-PINs": {
-      "status": "success",
-      "entries": 10000,
-      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/four-digit-pin-codes-sorted-by-frequency-withcount.csv"
+      "status": "HTTP 503"
     },
     "SecLists-Default-Passwords": {
       "status": "success",
@@ -33,20 +27,20 @@
       "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/default-passwords.txt"
     }
   },
-  "total_signatures": 110999,
-  "total_passwords": 110999,
-  "total_sha1_hashes": 110999,
+  "total_signatures": 16870,
+  "total_passwords": 16870,
+  "total_sha1_hashes": 16870,
   "database_files": {
     "breach_signatures": "data/leaked/breach_signatures.txt",
     "leaked_hashes": "data/leaked/leaked_hashes.txt"
   },
-  "last_dedup": "2026-12-26T09:22:03.846778+00:00",
-  "exported_js_signatures": 20000,
+  "last_dedup": "2026-12-27T09:46:28.033862+00:00",
+  "exported_js_signatures": 16230,
   "bloom_filter": {
     "file": "data/leaked/bloom.bin",
-    "size_bytes": 265983,
+    "size_bytes": 40425,
     "k_hashes": 13,
-    "m_bits": 2127864,
+    "m_bits": 323400,
     "fpr_target": 0.0001
   }
 }
